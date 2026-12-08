@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Jadwal & Pengingat Pribadi</title>
+  <link rel="manifest" href="manifest.json" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen p-4 font-sans">
+  <div class="max-w-md mx-auto space-y-6">
+    
+    <!-- Header & Tombol Izin Notif -->
+    <div class="flex justify-between items-center pt-2">
+      <div>
+        <h1 class="text-2xl font-bold text-blue-400">JadwalKu</h1>
+        <p class="text-xs text-slate-400">Pengingat otomatis anti-lupa</p>
+      </div>
+      <button id="btnEnableNotif" onclick="enableNotifications()" 
+        class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3 py-2 rounded-lg shadow">
+        🔔 Aktifkan Notif HP
+      </button>
+    </div>
+
+    <!-- Form Tambah Jadwal -->
+    <form id="taskForm" class="bg-slate-800 p-4 rounded-xl border border-slate-700 space-y-4">
+      <div>
+        <label class="block text-xs text-slate-400 mb-1">Nama Tugas / Jadwal</label>
+        <input type="text" id="title" required placeholder="Contoh: Minum air / Ngerjain laporan"
+          class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
+      </div>
+
+      <div class="grid grid-cols-2 gap-3">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Mulai Jam</label>
+          <input type="datetime-local" id="startTime" required
+            class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Ulangi Tiap</label>
+          <select id="interval" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500">
+            <option value="1">1 Jam</option>
+            <option value="2">2 Jam</option>
+            <option value="3">3 Jam</option>
+            <option value="6">6 Jam</option>
+          </select>
+        </div>
+      </div>
+
+      <button type="submit" class="w-full bg-blue-600 hover:bg-blue-500 font-semibold py-2.5 rounded-lg text-sm transition">
+        + Simpan & Mulai Pengingat
+      </button>
+    </form>
+
+    <!-- Daftar Tugas Aktif -->
+    <div>
+      <h2 class="text-sm font-semibold text-slate-300 mb-3">Jadwal Aktif (Sedang Berjalan)</h2>
+      <div id="taskList" class="space-y-3">
+        <p class="text-xs text-slate-500 text-center py-4">Memuat jadwal...</p>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    // ================= KONFIGURASI WAJIB DIISI =================
+    const SUPABASE_URL = 'GANTI_DENGAN_PROJECT_URL_LO';
+    const SUPABASE_ANON_KEY = 'GANTI_DENGAN_ANON_KEY_LO';
+    const VAPID_PUBLIC_KEY = 'GANTI_DENGAN_VAPID_PUBLIC_KEY_LO';
+    // ==========================================================
+
+    const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    // 1. Daftarkan Service Worker saat web dibuka
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').then(() => {
+        checkSubscriptionStatus();
+      });
+    }
+
+    // Cek apakah HP ini sudah terdaftar notifikasinya
+    async function checkSubscriptionStatus() {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) {
+        const btn = document.getElementById('btnEnableNotif');
+        btn.innerText = '✅ Notif Aktif';
+        btn.classList.replace('bg-emerald-600', 'bg-slate-700');
+      }
+    }
+
+    // Fungsi konversi VAPID Key
+    function urlBase64ToUint8Array(base64String) {
+      const padding = '='.repeat((4 - base64String.length % 4) % 4);
+      const base64 = (base64String + padding).replace(/\-/g, '+').replace(/_/g, '/');
+      const rawData = window.atob(base64);
+      return Uint8Array.from([...rawData].map((char) => char.charCodeAt(0)));
+    }
+
+    // 2. Minta izin notifikasi & simpan token HP ke Supabase
+    async function enableNotifications() {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') {
+        alert('Izin notifikasi ditolak! Aktifkan di pengaturan browser HP lo.');
+        return;
+      }
+
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+      });
+
+      const subJson = sub.toJSON();
+      const { error } = await db.from('push_subscriptions').upsert({
+        endpoint: subJson.endpoint,
+        p256dh: subJson.keys.p256dh,
+        auth: subJson.keys.auth
+      }, { onConflict: 'endpoint' });
+
+      if (!error) {
+        alert('Mantap! HP lo udah terdaftar buat nerima notifikasi.');
+        checkSubscriptionStatus();
+      } else {
+        alert('Gagal nyimpen token: ' + error.message);
+      }
+    }
+
+    // 3. Simpan Jadwal Baru ke Supabase
+    document.getElementById('taskForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const title = document.getElementById('title').value;
+      const startTime = new Date(document.getElementById('startTime').value).toISOString();
+      const interval = parseInt(document.getElementById('interval').value);
+
+      const { error } = await db.from('tasks').insert({
+        title: title,
+        interval_hours: interval,
+        next_notify_at: startTime,
+        status: 'ACTIVE'
+      });
+
+      if (!error) {
+        document.getElementById('taskForm').reset();
+        loadTasks();
+      } else {
+        alert('Error: ' + error.message);
+      }
+    });
+
+    // 4. Tampilkan Daftar Jadwal Aktif
+    async function loadTasks() {
+      const { data, error } = await db
+        .from('tasks')
+        .select('*')
+        .eq('status', 'ACTIVE')
+        .order('next_notify_at', { ascending: true });
+
+      const list = document.getElementById('taskList');
+      if (!data || data.length === 0) {
+        list.innerHTML = '<p class="text-xs text-slate-500 text-center py-4">Belum ada jadwal aktif.</p>';
+        return;
+      }
+
+      list.innerHTML = data.map(task => {
+        const nextTime = new Date(task.next_notify_at).toLocaleString('id-ID', {
+          day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'
+        });
+        return `
+          <div class="bg-slate-800 p-3.5 rounded-xl border border-slate-700 flex justify-between items-center">
+            <div>
+              <h3 class="font-semibold text-sm text-white">${task.title}</h3>
+              <p class="text-xs text-slate-400 mt-0.5">Notif berikut: <span class="text-blue-400">${nextTime}</span> (Tiap ${task.interval_hours} jam)</p>
+            </div>
+            <button onclick="completeTask('${task.id}')" 
+              class="bg-rose-600/20 hover:bg-rose-600 text-rose-400 hover:text-white border border-rose-600/50 text-xs font-medium px-3 py-1.5 rounded-lg transition">
+              Selesai
+            </button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // 5. Tombol Laporan Selesai (Matikan Notif)
+    async function completeTask(id) {
+      await db.from('tasks').update({ status: 'COMPLETED' }).eq('id', id);
+      loadTasks();
+    }
+
+    loadTasks();
+  </script>
+</body>
+</html>
